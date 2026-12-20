@@ -7,14 +7,20 @@ OUT_DIR="models/bertopic"
 
 # Tunables
 MIN_CLUSTER_SIZE=30
-MIN_SAMPLES=0            # use 0 to let HDBSCAN infer; or set None by 
-removing the flag
+MIN_SAMPLES=""           # Leave empty for the HDBSCAN default.
 NR_TOPICS="auto"         # or an integer like "100"
 UMAP_N_NEIGHBORS=15
 UMAP_N_COMPONENTS=5
 UMAP_MIN_DIST=0.0
-CALC_PROB=              # set to "--calc-prob" if you want per-doc 
-probabilities saved
+CALC_PROB=""            # Set to "--calc-prob" to save per-document probabilities.
+
+extra_args=()
+if [[ -n "$MIN_SAMPLES" ]]; then
+  extra_args+=(--min-samples "$MIN_SAMPLES")
+fi
+if [[ -n "$CALC_PROB" ]]; then
+  extra_args+=(--calc-prob)
+fi
 
 python -m src.ltm.topic_bertopic \
   --emb-dir "$EMB_DIR" \
@@ -26,5 +32,5 @@ python -m src.ltm.topic_bertopic \
   --umap-min-dist "$UMAP_MIN_DIST" \
   --nr-topics "$NR_TOPICS" \
   --random-state 42 \
-  ${CALC_PROB:+--calc-prob}
+  "${extra_args[@]}"
 
