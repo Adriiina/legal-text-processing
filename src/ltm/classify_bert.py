@@ -1,8 +1,8 @@
-import argparse, os, json
+import argparse
+import json
 from pathlib import Path
-import pandas as pd
-import numpy as np
 
+import numpy as np
 import torch
 from torch.utils.data import Dataset
 
@@ -10,8 +10,9 @@ from transformers import (
     AutoTokenizer, AutoModelForSequenceClassification,
     Trainer, TrainingArguments, EarlyStoppingCallback
 )
-from sklearn.metrics import accuracy_score, f1_score, 
-classification_report, confusion_matrix
+from sklearn.metrics import accuracy_score, f1_score, classification_report, confusion_matrix
+
+from .classification_data import load_classification_data
 
 
 class TextDataset(Dataset):
@@ -40,18 +41,18 @@ def compute_metrics(eval_pred, id2label):
     logits, labels = eval_pred
     preds = np.argmax(logits, axis=1)
     acc = accuracy_score(labels, preds)
-    f1m = f1_score(labels, preds, average="macro")
-    report = classification_report(labels, preds, 
-target_names=[id2label[i] for i in range(len(id2label))], 
-output_dict=True)
-    cm = confusion_matrix(labels, preds).tolist()
-    return {"accuracy": acc, "macro_f1": f1m, "report": report, 
-"confusion_matrix": cm}
+    classes = list(range(len(id2label)))
+    f1m = f1_score(labels, preds, labels=classes, average="macro", zero_division=0)
+    report = classification_report(
+        labels, preds, labels=classes, target_names=[id2label[i] for i in classes],
+        output_dict=True, zero_division=0,
+    )
+    cm = confusion_matrix(labels, preds, labels=classes).tolist()
+    return {"accuracy": acc, "macro_f1": f1m, "report": report, "confusion_matrix": cm}
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Fine-tune BERT for time 
-period classification")
+    ap = argparse.ArgumentParser(description="Fine-tune BERT for time period classification")
     ap.add_argument("--train-csv", required=True)
     ap.add_argument("--valid-csv", required=True)
     ap.add_argument("--out-dir", required=True)
@@ -63,13 +64,9 @@ period classification")
     ap.add_argument("--patience", type=int, default=2)
     args = ap.parse_args()
 
-    out_dir = Path(args.out_dir); out_dir.mkdir(parents=True, 
-exist_ok=True)
-
-    df_train = pd.read_csv(args.train_csv).dropna(subset=["text","label"])
-    df_val   = pd.read_csv(args.valid_csv).dropna(subset=["text","label"])
-
-    labels = sorted(df_train["label"].unique().tolist())
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    df_train, df_val, labels = load_classification_data(args.train_csv, args.valid_csv)
     label2id = {l:i for i,l in enumerate(labels)}
     id2label = {i:l for l,i in label2id.items()}
 
@@ -90,7 +87,7 @@ exist_ok=True)
         per_device_eval_batch_size=args.batch_size,
         num_train_epochs=args.epochs,
         learning_rate=args.lr,
-        evaluation_strategy="epoch",
+        eval_strategy="epoch",
         save_strategy="epoch",
         logging_strategy="steps",
         logging_steps=50,
@@ -102,19 +99,17 @@ exist_ok=True)
         report_to=[]  # disable wandb/tensorboard by default
     )
 
-    def hf_metrics(eval_pred): 
-        return {k:v for k,v in compute_metrics(eval_pred, 
-id2label).items() if not isinstance(v,(dict,list))}
+    def hf_metrics(eval_pred):
+        return {k:v for k,v in compute_metrics(eval_pred, id2label).items() if not isinstance(v,(dict,list))}
 
     trainer = Trainer(
         model=model,
         args=training_args,
         train_dataset=ds_train,
         eval_dataset=ds_val,
-        tokenizer=tokenizer,
+        processing_class=tokenizer,
         compute_metrics=hf_metrics,
-        
-callbacks=[EarlyStoppingCallback(early_stopping_patience=args.patience)]
+        callbacks=[EarlyStoppingCallback(early_stopping_patience=args.patience)]
     )
 
     trainer.train()
@@ -127,9 +122,8 @@ callbacks=[EarlyStoppingCallback(early_stopping_patience=args.patience)]
     trainer.save_model(out_dir / "bert_model")
     tokenizer.save_pretrained(out_dir / "bert_model")
 
-    print("✅ BERT fine-tune complete. Metrics:", metrics)
+    print("BERT fine-tune complete. Metrics:", metrics)
 
 
 if __name__ == "__main__":
     main()
-

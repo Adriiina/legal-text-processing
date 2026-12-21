@@ -1,45 +1,14 @@
 import argparse
+import csv
 import json
 from pathlib import Path
-from typing import List, Tuple, Dict, Any
+from typing import List, Dict, Any
 
 import numpy as np
-from tqdm import tqdm
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 
-
-def load_npz_batches(emb_dir: Path) -> Tuple[np.ndarray, np.ndarray, 
-np.ndarray, List[Path]]:
-    """
-    Load and stack *.npz batches saved by embeddings.py
-    Returns:
-      X: [N, D] float32
-      doc_ids: [N] object
-      years: [N] object (may include None)
-      files: list of file paths loaded (for provenance)
-    """
-    files = sorted(emb_dir.glob("*.npz"))
-    if not files:
-        raise FileNotFoundError(f"No .npz files found in {emb_dir}")
-
-    Xs, ids, years = [], [], []
-    for fp in tqdm(files, desc=f"Loading {len(files)} batch file(s)"):
-        data = np.load(fp, allow_pickle=True)
-        Xi = data["X"]
-        di = data["doc_ids"]
-        yi = data["rights_year"]
-        # sanity
-        assert Xi.shape[0] == di.shape[0] == yi.shape[0], f"Row mismatch 
-in {fp}"
-        Xs.append(Xi.astype(np.float32, copy=False))
-        ids.append(di)
-        years.append(yi)
-
-    X = np.vstack(Xs).astype(np.float32, copy=False)
-    doc_ids = np.concatenate(ids, axis=0)
-    rights_year = np.concatenate(years, axis=0)
-    return X, doc_ids, rights_year, files
+from .dataio import load_npz_batches
 
 
 def run_kmeans(
@@ -61,17 +30,10 @@ def run_kmeans(
     labels = km.fit_predict(X)
     inertia = float(km.inertia_)
     # Silhouette is expensive; compute on a subset if N is huge
+    sample = slice(None, None, X.shape[0] // 20000 if X.shape[0] > 50000 else 1)
     sil = None
-    try:
-        if X.shape[0] > 50000:
-            # sample to ~20k for speed, stratified-ish by stepping
-            idx = np.arange(0, X.shape[0], max(1, X.shape[0] // 20000))
-            sil = float(silhouette_score(X[idx], labels[idx], 
-metric="euclidean"))
-        else:
-            sil = float(silhouette_score(X, labels, metric="euclidean"))
-    except Exception as e:
-        sil = None
+    if 1 < np.unique(labels[sample]).size < len(labels[sample]):
+        sil = float(silhouette_score(X[sample], labels[sample]))
 
     return {
         "labels": labels.astype(np.int32),
@@ -87,6 +49,7 @@ def save_outputs(
     doc_ids: np.ndarray,
     years: np.ndarray,
     labels: np.ndarray,
+    centers: np.ndarray,
     inertia: float,
     silhouette: float | None,
     files_loaded: List[Path],
@@ -95,10 +58,10 @@ def save_outputs(
 
     # Labels table (CSV)
     labels_csv = out_dir / f"kmeans_k{k}_labels.csv"
-    with open(labels_csv, "w", encoding="utf-8") as f:
-        f.write("doc_id,rights_year,cluster\n")
-        for did, yr, lab in zip(doc_ids, years, labels):
-            f.write(f"{did},{'' if yr is None else yr},{int(lab)}\n")
+    with open(labels_csv, "w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["doc_id", "rights_year", "cluster"])
+        writer.writerows(zip(doc_ids, years, labels, strict=True))
 
     # Metrics JSON
     metrics_json = out_dir / f"kmeans_k{k}_metrics.json"
@@ -112,11 +75,8 @@ def save_outputs(
     with open(metrics_json, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
 
-    # (Optional) cluster centers for later inspection
     centers_npz = out_dir / f"kmeans_k{k}_centers.npz"
-    # Save as npz for compactness
-    np.savez_compressed(centers_npz, k=k, centers=None)  # centers omitted 
-by default to save space
+    np.savez_compressed(centers_npz, k=k, centers=centers)
 
     # Small README for this run
     readme = out_dir / f"kmeans_k{k}_README.txt"
@@ -125,22 +85,18 @@ by default to save space
             f"KMeans results (k={k})\n"
             f"- Docs: {doc_ids.shape[0]}\n"
             f"- Inertia: {inertia:.2f}\n"
-            f"- Silhouette: {silhouette if silhouette is not None else 
-'n/a'}\n"
+            f"- Silhouette: {silhouette if silhouette is not None else 'n/a'}\n"
             f"- Labels CSV: {labels_csv.name}\n"
+            f"- Centers: {centers_npz.name}\n"
             f"- Metrics JSON: {metrics_json.name}\n"
         )
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Cluster BERT embeddings with 
-KMeans")
-    ap.add_argument("--emb-dir", type=str, required=True, help="Directory 
-with *.npz from embeddings.py")
-    ap.add_argument("--out-dir", type=str, required=True, help="Output 
-directory for labels/metrics")
-    ap.add_argument("--k", type=int, nargs="+", required=True, help="One 
-or more K values, e.g., --k 50 75 100")
+    ap = argparse.ArgumentParser(description="Cluster BERT embeddings with KMeans")
+    ap.add_argument("--emb-dir", type=str, required=True, help="Directory with *.npz from embeddings.py")
+    ap.add_argument("--out-dir", type=str, required=True, help="Output directory for labels/metrics")
+    ap.add_argument("--k", type=int, nargs="+", required=True, help="One or more K values, e.g., --k 50 75 100")
     ap.add_argument("--init", type=str, default="k-means++")
     ap.add_argument("--max-iter", type=int, default=300)
     ap.add_argument("--n-init", type=int, default=10)
@@ -168,15 +124,15 @@ or more K values, e.g., --k 50 75 100")
             doc_ids=doc_ids,
             years=years,
             labels=res["labels"],
+            centers=res["centers"],
             inertia=res["inertia"],
             silhouette=res["silhouette"],
             files_loaded=files_loaded,
         )
         print(f"Saved labels/metrics for k={k} to {out_dir}")
 
-    print("✅ Done.")
+    print("Done.")
 
 
 if __name__ == "__main__":
     main()
-

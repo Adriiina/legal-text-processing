@@ -1,7 +1,6 @@
 import argparse
 import json
 from pathlib import Path
-from typing import List, Dict, Any, Tuple
 
 import numpy as np
 import pandas as pd
@@ -16,14 +15,12 @@ def load_metrics(out_dir: Path) -> pd.DataFrame:
         rows.append({
             "k": int(meta["k"]),
             "inertia": float(meta["inertia"]),
-            "silhouette": (None if meta.get("silhouette") in [None, "n/a"] 
-else float(meta["silhouette"])),
+            "silhouette": (None if meta.get("silhouette") in [None, "n/a"] else float(meta["silhouette"])),
             "n_docs": int(meta["n_docs"]),
             "file": fp.name,
         })
     if not rows:
-        raise FileNotFoundError(f"No kmeans_k*_metrics.json files found in 
-{out_dir}")
+        raise FileNotFoundError(f"No kmeans_k*_metrics.json files found in {out_dir}")
     df = pd.DataFrame(rows).sort_values("k").reset_index(drop=True)
     return df
 
@@ -83,12 +80,9 @@ def plot_silhouette(df: pd.DataFrame, savepath: Path) -> None:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Summarize KMeans metrics and 
-recommend k")
-    ap.add_argument("--kmeans-dir", type=str, required=True, 
-help="Directory with kmeans_k*_metrics.json")
-    ap.add_argument("--out-dir", type=str, required=False, help="Where to 
-write summary files (default: same dir)")
+    ap = argparse.ArgumentParser(description="Summarize KMeans metrics and recommend k")
+    ap.add_argument("--kmeans-dir", type=str, required=True, help="Directory with kmeans_k*_metrics.json")
+    ap.add_argument("--out-dir", type=str, required=False, help="Where to write summary files (default: same dir)")
     args = ap.parse_args()
 
     kdir = Path(args.kmeans_dir)
@@ -110,9 +104,9 @@ write summary files (default: same dir)")
     k_elbow = elbow_k(k_arr, inertia_arr)
     k_sil = best_silhouette_k(k_arr, sil_arr)
 
-    # A simple compromise: pick k between elbow and silhouette (median of 
-the two)
-    k_compromise = int(np.median([k_elbow, k_sil]))
+    # Choose a candidate with actual metrics, even for widely spaced k values.
+    midpoint = (k_elbow + k_sil) / 2
+    k_compromise = int(min(k_arr, key=lambda k: (abs(k - midpoint), abs(k - k_sil))))
 
     rec = {
         "n_candidates": int(len(df)),
@@ -121,8 +115,7 @@ the two)
         "k_compromise": k_compromise,
     }
 
-    with open(out_dir / "kmeans_recommendation.json", "w", 
-encoding="utf-8") as f:
+    with open(out_dir / "kmeans_recommendation.json", "w", encoding="utf-8") as f:
         json.dump(rec, f, indent=2)
 
     # Plots
@@ -132,10 +125,8 @@ encoding="utf-8") as f:
     print("=== KMeans Summary ===")
     print(df.to_string(index=False))
     print("\nRecommendations:", rec)
-    print(f"\nSaved: {summary_csv.name}, kmeans_recommendation.json, 
-kmeans_elbow.png, kmeans_silhouette.png in {out_dir.resolve()}")
+    print(f"\nSaved KMeans summary, recommendations and plots in {out_dir.resolve()}")
 
 
 if __name__ == "__main__":
     main()
-

@@ -1,12 +1,9 @@
-pandas
-numpy
-scikit-learn
-tqdm
+-r requirements-core.txt
 pyyaml
 orjson
 pyarrow
-matplotlib
-transformers
+transformers>=4.48
+accelerate>=1.2
 tokenizers
 torch
 umap-learn

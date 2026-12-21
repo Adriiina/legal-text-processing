@@ -207,7 +207,9 @@ marimo/_lsp/
 __marimo__/
 
 # Project-specific ignores
+.DS_Store
 data/
+models/
 *.parquet
 *.npz
 *.pt
